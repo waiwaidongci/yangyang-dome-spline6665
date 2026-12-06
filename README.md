@@ -15,6 +15,7 @@
 │   │   ├── domain/            天象厅边缘亮度标定的输入约束、算法和样本生成逻辑
 │   │   │   ├── contract.py    定义观测字段、取值范围和计算参数
 │   │   │   ├── algorithm.py   实现三次 B 样条基展开
+│   │   │   ├── retest.py      多结点留用、两次并发复测 minimax 选点与容差剔除
 │   │   │   └── fixture.py     生成演示用的合成观测数据
 │   │   ├── models/            读写 PostgreSQL 中的用户、数据集、任务和审计记录
 │   │   ├── routes/            提供登录、数据集导入、任务查询和结果审核接口
@@ -68,6 +69,25 @@ curl --fail http://127.0.0.1:18253/api/auth/login \
 ## 下游接口
 
 批准后可从 `GET /api/runs/{id}/release/feature-vector` 获取可选列特征投影。下游可按 `mode=all|routine|review` 筛选，并以 `limit` 和 `offset` 分页。每次分页都返回发布批次 SHA-256。
+
+## 边缘复测规划
+
+同批读数按 `knots=4..12` 全部拟合，保留留出 MAE ≤ 4.5 的样条（见 `src/domain/retest.py`）。收班前两次复测并发派出——等首个读数再选第二角会误班——选点最小化“两次测完后，存活样条对亮度是否低于 25 仍有分歧的角段总长”的最坏值。复测从批次已有角度（备测角）中选取，两个名额共享，已派角度不可更改，重试替换同角记录但不重复占名额。读数晚到照收；样条预测与读数差超过仪表容差（默认 5 cd/m²）即剔除，全部剔除则整批重标、全域 88° 计为未解。
+
+1. 分析员 `POST /api/retest-plans`，提交 `dataset_id`、`shift` 与可选 `tolerance_cd_m2`，一次性取得两个并发复测角及最坏情况分歧长度。
+2. `POST /api/retest-plans/{id}/readings` 回报复测读数（可迟到，可带 `retry=true` 修正）。
+3. 审核员 `POST /api/retest-plans/{id}/close` 收尾；状态在全部样条被剔除时自动置为 `reflagged`。
+4. `GET /api/retest-plans/{id}/readback?shift=<班次>` 按班次回读当前仍有分歧的角段、总长与重标标记。
+
+规划的最坏情况在“某条存活样条为真、读数落在其容差带内”的假设上枚举：真样条不会被自身读数剔除；把所有样条都剔除的读数属于仪表故障，单独走重标分支，不参与选点优化。当样条在容差内不可辨识时（演示批次即如此），各角对最坏值相同，按角度确定性打平。
+
+## 测试
+
+```bash
+cd backend && python -m pytest
+```
+
+领域逻辑（多结点留用、minimax 选点、容差剔除、重标与班次回读）为纯函数测试；服务层用内存 fake 数据层覆盖规划→读数→重标→重试→回读的完整编排，无需 PostgreSQL。
 
 ## 观测与算法
 

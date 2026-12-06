@@ -18,14 +18,23 @@ def knot_vector(interior_count):
     ))
 
 
+def holdout_split(rows, angle=None):
+    """Deterministic train/holdout split shared by every knot-count fit."""
+    if angle is None:
+        angle = np.asarray([row["angle_deg"] for row in rows], dtype=float)
+    rank_order = sorted(range(len(rows)),
+                        key=lambda i: (angle[i], rows[i]["sector"], rows[i]["id"]))
+    validate = np.asarray(rank_order[2::5], dtype=int)
+    train = np.setdiff1d(np.arange(len(rows)), validate, assume_unique=True)
+    return train, validate
+
+
 def evaluate(rows, params):
     angle = np.asarray([row["angle_deg"] for row in rows], dtype=float)
     measured = np.asarray([row["luminance_cd_m2"] for row in rows], dtype=float)
     knots = knot_vector(params.knots)
     basis = BSpline.design_matrix(angle, knots, DEGREE, extrapolate=False).toarray()
-    rank_order = sorted(range(len(rows)), key=lambda i: (angle[i], rows[i]["sector"], rows[i]["id"]))
-    validate = np.asarray(rank_order[2::5], dtype=int)
-    train = np.setdiff1d(np.arange(len(rows)), validate, assume_unique=True)
+    train, validate = holdout_split(rows, angle)
     coefficients, _, rank, _ = np.linalg.lstsq(basis[train], measured[train], rcond=None)
     if rank < basis.shape[1]:
         raise ValueError("The angle sweep does not cover the configured knot intervals.")
